@@ -1,0 +1,9 @@
+packages:
+  - apps/api
+  - apps/api/shared
+  - apps/web
+
+allowBuilds:
+  '@prisma/engines': true
+  esbuild: true
+  prisma: true

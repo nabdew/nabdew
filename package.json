@@ -1,0 +1,29 @@
+{
+  "name": "nabdew",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Nabdew — a NestJS + Next.js product foundation with authentication and user management",
+  "packageManager": "pnpm@11.3.0",
+  "engines": {
+    "node": ">=24",
+    "pnpm": "11.3.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter api --filter web dev",
+    "build": "pnpm --filter api --filter web build",
+    "start": "pnpm --filter api start",
+    "lint": "pnpm --filter api --filter web lint",
+    "typecheck": "pnpm --filter api --filter web typecheck",
+    "test": "pnpm --filter api --filter web test",
+    "format": "pnpm --filter api --filter web format",
+    "format:check": "pnpm --filter api --filter web format:check",
+    "infra:up": "docker compose up -d --wait",
+    "infra:down": "docker compose down",
+    "setup": "node scripts/setup.mjs",
+    "db:migrate": "pnpm --filter api prisma:migrate",
+    "db:deploy": "pnpm --filter api prisma:deploy",
+    "db:generate": "pnpm --filter api prisma:generate",
+    "db:seed": "pnpm --filter api prisma:seed",
+    "db:studio": "pnpm --filter api prisma:studio"
+  }
+}

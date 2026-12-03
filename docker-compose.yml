@@ -1,0 +1,33 @@
+name: nabdew
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: nabdew-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: nabdew
+    ports:
+      - "5433:5432"
+    volumes:
+      - nabdew-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nabdew"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # Development inbox for verification and password-reset mail.
+  # Web UI: http://localhost:8026 · SMTP: localhost:1026
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: nabdew-mailpit
+    restart: unless-stopped
+    ports:
+      - "1026:1025"
+      - "8026:8025"
+
+volumes:
+  nabdew-postgres:

@@ -1,0 +1,77 @@
+{
+  "brand": {
+    "name": "Nabdew",
+    "domain": "nabdew.com",
+    "tagline": "Great things start small.",
+    "version": "1.0 / proposal"
+  },
+  "color": {
+    "green": "#123D32",
+    "lime": "#D5F45B",
+    "canvas": "#F7F8F0",
+    "ink": "#142821",
+    "sage": "#DDE9DD",
+    "terracotta": "#C96A47",
+    "white": "#FFFFFF",
+    "muted": "#4D665B",
+    "border": "#CDD9D0",
+    "success": "#166344",
+    "warning": "#805000",
+    "danger": "#9F2D25",
+    "info": "#2455A2"
+  },
+  "typography": {
+    "latin": "Inter",
+    "arabic": "Noto Sans Arabic",
+    "weights": [
+      400,
+      500,
+      600,
+      700,
+      800
+    ],
+    "scalePx": {
+      "display": 56,
+      "h1": 44,
+      "h2": 32,
+      "h3": 24,
+      "body": 16,
+      "small": 14,
+      "caption": 12
+    },
+    "lineHeight": {
+      "display": 1.08,
+      "heading": 1.2,
+      "body": 1.55,
+      "arabic": 1.75
+    }
+  },
+  "spacingPx": [
+    4,
+    8,
+    12,
+    16,
+    24,
+    32,
+    48,
+    64,
+    96
+  ],
+  "radiusPx": {
+    "button": 12,
+    "card": 16,
+    "pill": 999
+  },
+  "focus": {
+    "color": "#123D32",
+    "widthPx": 2,
+    "offsetPx": 3
+  },
+  "layout": {
+    "maxWidthPx": 1200,
+    "mobileGutterPx": 20,
+    "desktopGutterPx": 48,
+    "gridColumns": 12,
+    "gapPx": 24
+  }
+}
