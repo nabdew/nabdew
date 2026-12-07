@@ -4,7 +4,7 @@
   "description": "Nabdew API — NestJS domain modules, Prisma 7 and Better Auth",
   "private": true,
   "scripts": {
-    "dev": "nest start --watch",
+    "dev": "prisma generate && nest start --watch",
     "build": "prisma generate && tsc -p tsconfig.json",
     "start": "node dist/src/main.js",
     "lint": "eslint src shared --ext .ts",
