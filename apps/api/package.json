@@ -9,7 +9,7 @@
     "start": "node dist/src/main.js",
     "lint": "eslint src shared --ext .ts",
     "typecheck": "tsc -p tsconfig.check.json",
-    "test": "tsx --test shared/password.test.ts",
+    "test": "tsx --test shared/password.test.ts shared/adminAuthPolicy.test.ts",
     "format": "prettier --write \"{src,shared,prisma}/**/*.{ts,prisma,json,md}\"",
     "format:check": "prettier --check \"{src,shared,prisma}/**/*.{ts,prisma,json,md}\"",
     "prisma:generate": "prisma generate",

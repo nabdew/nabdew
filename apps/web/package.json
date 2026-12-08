@@ -9,7 +9,7 @@
     "start": "next start --port 3000",
     "lint": "eslint src --ext .ts,.tsx",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "tsx --test src/lib/validation.test.ts",
+    "test": "tsx --test src/lib/validation.test.ts src/lib/admin-auth/admin-auth.validation.test.ts",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\""
   },

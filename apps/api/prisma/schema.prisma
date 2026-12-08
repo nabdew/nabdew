@@ -115,6 +115,8 @@ model User {
   updatedAt  DateTime  @updatedAt
 
   profile UserProfile?
+  adminSessions AdminSession[]
+  adminMfaChallenges AdminMfaChallenge[]
 
   @@index([role])
   @@index([isActive])
@@ -136,4 +138,54 @@ model UserProfile {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("user_profiles")
+}
+
+// ── Privileged admin sessions ─────────────────────────────────────────────────
+// Separate from Better Auth. A merchant session is never an admin session.
+// The raw session token and the email one-time code are never stored.
+
+model AdminSession {
+  id        String   @id @db.Uuid
+  userId    String   @db.Uuid
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  userAgent String?  @db.VarChar(255)
+  ipAddress String?  @db.VarChar(64)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("admin_sessions")
+}
+
+model AdminMfaChallenge {
+  id          String    @id @db.Uuid
+  userId      String    @db.Uuid
+  codeHash    String
+  method      String    @default("email") @db.VarChar(16)
+  expiresAt   DateTime
+  sentAt      DateTime  @default(now())
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5)
+  resendCount Int       @default(0)
+  consumedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("admin_mfa_challenges")
+}
+
+model AdminAuthThrottle {
+  id          String   @id @db.Uuid
+  key         String   @unique
+  count       Int
+  windowStart DateTime
+  updatedAt   DateTime @updatedAt
+
+  @@map("admin_auth_throttles")
 }

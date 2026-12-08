@@ -140,8 +140,12 @@ export class UsersService {
       }
     });
 
-    // Deactivation must end live sessions too; otherwise the cookie keeps
-    // working until it expires even though the guard rejects the identity.
+    // Deactivation ends every session. Losing admin role ends privileged
+    // sessions immediately so a merchant cookie cannot keep admin access.
+    if (input.isActive === false || input.role === 'user') {
+      await prisma.adminSession.deleteMany({ where: { userId } });
+      await prisma.adminMfaChallenge.deleteMany({ where: { userId } });
+    }
     if (input.isActive === false) {
       await prisma.authSession.deleteMany({ where: { userId } });
     }
