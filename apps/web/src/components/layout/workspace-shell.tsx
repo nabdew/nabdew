@@ -20,7 +20,12 @@ export function WorkspaceShell({
   const nav = [
     { href: '/dashboard', label: 'Dashboard', icon: 'dashboard' as const },
     { href: '/profile', label: 'Profile', icon: 'profile' as const },
-    ...(admin ? [{ href: '/admin/users', label: 'Users', icon: 'users' as const }] : [])
+    ...(admin
+      ? [
+          { href: '/admin/users', label: 'Users', icon: 'users' as const },
+          { href: '/admin/settings/sessions', label: 'Sessions', icon: 'sessions' as const }
+        ]
+      : [])
   ];
   const roleBadge = admin ? 'Administrator' : 'Member';
 
@@ -58,7 +63,9 @@ export function WorkspaceShell({
               <AvatarFallback>{initials(identity.name)}</AvatarFallback>
             </Avatar>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium text-sidebar-foreground">{identity.name}</p>
+              <p className="truncate text-sm font-medium text-sidebar-foreground">
+                {identity.name}
+              </p>
               <p className="truncate text-xs text-sidebar-foreground/55">{identity.email}</p>
             </div>
           </div>

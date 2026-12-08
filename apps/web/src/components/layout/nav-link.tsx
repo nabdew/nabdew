@@ -2,7 +2,13 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, UserRound, UsersRound, type LucideIcon } from 'lucide-react';
+import {
+  LayoutDashboard,
+  MonitorSmartphone,
+  UserRound,
+  UsersRound,
+  type LucideIcon
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 /**
@@ -12,7 +18,8 @@ import { cn } from '@/lib/utils';
 const icons: Record<string, LucideIcon> = {
   dashboard: LayoutDashboard,
   profile: UserRound,
-  users: UsersRound
+  users: UsersRound,
+  sessions: MonitorSmartphone
 };
 
 export function NavLink({
