@@ -24,7 +24,8 @@ pnpm install
 pnpm setup        # writes apps/api/.env and apps/web/.env, generates a shared secret
 pnpm infra:up     # PostgreSQL :5433 + Mailpit :8026
 pnpm db:migrate   # create the schema
-pnpm db:seed      # admin@nabdew.local and demo@nabdew.local
+pnpm db:seed      # demo@nabdew.local (merchant)
+pnpm admin create --email you@example.com --name "Your Name"   # platform admin, one-time password
 pnpm dev          # web :3000 · api :3001
 ```
 
@@ -33,12 +34,15 @@ Open <http://localhost:3000>. Verification and password-reset mail lands in
 
 ### Seeded accounts
 
-| Role    | Email                | Password          |
-| ------- | -------------------- | ----------------- |
-| Admin   | `admin@nabdew.local` | `NabdewAdmin!2026` |
-| Member  | `demo@nabdew.local`  | `NabdewDemo!2026`  |
+| Role     | Email               | Password          |
+| -------- | ------------------- | ----------------- |
+| Merchant | `demo@nabdew.local` | `NabdewDemo!2026` |
 
-Both are pre-verified. New sign-ups must click the link in Mailpit before they can sign in.
+Pre-verified. New sign-ups must click the link in Mailpit before they can sign in.
+
+Platform administrators are never seeded. `pnpm admin create` prints a one-time password; the
+admin must enroll an authenticator app (TOTP) on first sign-in. See
+[`docs/admin-authentication.md`](docs/admin-authentication.md).
 
 ## How authentication is split
 
@@ -60,6 +64,15 @@ Consequences worth knowing:
 - Deactivating an account revokes its auth sessions immediately and the guard rejects the cookie.
 - The domain `User` row reuses the Better Auth user id, so every `userId` stays stable.
 
+### Admin authentication is separate
+
+Platform administrators do **not** use Better Auth. They are rows in `admin_accounts`, sign in at
+`/api/v1/admin/auth/*` on the Nest API, and must pass TOTP MFA before the API creates a
+server-side admin session (`admin_sessions`, HttpOnly `SameSite=Strict` cookie). Admin routes accept
+only that cookie, so no merchant session — whatever its legacy `role` value — grants admin access.
+There is no registration endpoint; accounts come from the operator CLI (`pnpm admin …`). Full
+contract: [`docs/admin-authentication.md`](docs/admin-authentication.md).
+
 ## Layout
 
 ```
@@ -70,7 +83,9 @@ apps/
     src/
       framework/       Nest bootstrap, guards, decorators, error filter
       modules/health/  liveness + database probe
-      modules/users/   profile, admin list/stats/update
+      modules/admin-auth/  admin login, MFA, sessions, guards (core/ is framework-free)
+      modules/users/   profile; admin list/stats/update under /admin/users
+    scripts/admin.ts   operator CLI: create/suspend admins, reset MFA or password
   web/
     src/app/           marketing, (auth), (workspace), /api/auth/[...all]
     src/features/      auth, profile, admin server actions + forms
@@ -87,9 +102,15 @@ apps/
 | GET    | `/api/v1/health`      | public | service + database status            |
 | GET    | `/api/v1/users/me`    | user   | current profile                      |
 | PATCH  | `/api/v1/users/me`    | user   | update name, bio, job, company, tz   |
-| GET    | `/api/v1/users`       | admin  | search/filter/paginate accounts      |
-| GET    | `/api/v1/users/stats` | admin  | account counters                     |
-| PATCH  | `/api/v1/users/:id`   | admin  | change role or activation            |
+| POST   | `/api/v1/admin/auth/login`                  | public       | admin email + password → MFA challenge |
+| POST   | `/api/v1/admin/auth/mfa/verify`             | challenge    | TOTP → admin session cookie            |
+| POST   | `/api/v1/admin/auth/mfa/enrollment`         | challenge    | issue TOTP secret (pending admins)     |
+| POST   | `/api/v1/admin/auth/mfa/enrollment/verify`  | challenge    | first TOTP → MFA on + session          |
+| GET    | `/api/v1/admin/auth/me`                     | admin        | current administrator                  |
+| POST   | `/api/v1/admin/auth/logout`                 | admin        | revoke session, clear cookie           |
+| GET    | `/api/v1/admin/users`                       | `users:read` | search/filter/paginate accounts        |
+| GET    | `/api/v1/admin/users/stats`                 | `users:read` | account counters                       |
+| PATCH  | `/api/v1/admin/users/:id`                   | `users:write`| change name or activation              |
 
 ## Commands
 
@@ -98,7 +119,9 @@ pnpm dev              # both apps
 pnpm typecheck        # both apps
 pnpm lint             # both apps
 pnpm build            # both apps
-pnpm test             # policy + form validation unit tests
+pnpm test             # policy, form validation and admin-auth unit/flow tests
+pnpm test:e2e         # admin auth over HTTP (real Nest pipeline, no database needed)
+pnpm admin <command>  # administrator provisioning — see docs/admin-authentication.md
 pnpm db:studio        # Prisma Studio
 pnpm infra:down       # stop Docker services
 ```
@@ -106,8 +129,15 @@ pnpm infra:down       # stop Docker services
 ## Production notes
 
 - Set real values for `DATABASE_URL`, `BETTER_AUTH_SECRET` (32+ chars) and SMTP details.
+- Admin auth needs `ADMIN_AUTH_SECRET` (32+ chars, different from `BETTER_AUTH_SECRET`) and
+  `ADMIN_MFA_ENCRYPTION_KEY` (32 random bytes, base64) from your secret manager. Losing the MFA key
+  means every admin must re-enroll (`pnpm admin reset-mfa`); rotate it by moving the old value to
+  `ADMIN_MFA_ENCRYPTION_KEY_PREVIOUS`.
+- Set `TRUST_PROXY` to the hops in front of the API (default `loopback` = the local Next server)
+  so rate limiting and audit see real client IPs. Node.js ≥ 24.7 is required (native Argon2id).
 - `BETTER_AUTH_URL` and `NEXT_PUBLIC_SITE_URL` must be the public HTTPS origin.
 - `AUTH_TRUSTED_ORIGINS` is the comma-separated allow-list for credentialed API calls.
 - Run `pnpm db:deploy` (not `db:migrate`) for migrations in CI/deploys.
-- The API refuses to boot without `DATABASE_URL` and `BETTER_AUTH_SECRET`, and refuses insecure
-  auth defaults when `NODE_ENV=production`.
+- The API refuses to boot without `DATABASE_URL`, `BETTER_AUTH_SECRET`, `ADMIN_AUTH_SECRET` and
+  `ADMIN_MFA_ENCRYPTION_KEY`, refuses insecure auth defaults when `NODE_ENV=production`, and
+  refuses to serve admin auth over plain HTTP in production.

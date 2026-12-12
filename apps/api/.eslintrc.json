@@ -12,5 +12,5 @@
     "@typescript-eslint/no-explicit-any": "warn",
     "@typescript-eslint/no-unused-vars": ["error", { "argsIgnorePattern": "^_" }]
   },
-  "ignorePatterns": ["dist", "node_modules", "src/generated"]
+  "ignorePatterns": ["dist", "dist-test", "node_modules", "src/generated"]
 }

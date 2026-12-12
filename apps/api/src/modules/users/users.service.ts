@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client';
 import { prisma } from '../../../shared/database';
 import { newId } from '../../../shared/ids';
+import logger from '../../../shared/logger';
 import type { AdminUpdateUserDto, ListUsersQueryDto, UpdateProfileDto } from './users.dto';
 
 /** Shape every user response returns: no password, session or auth internals. */
@@ -112,7 +113,8 @@ export class UsersService {
   async stats() {
     const [total, admins, active, verified, joinedThisWeek] = await Promise.all([
       prisma.user.count(),
-      prisma.user.count({ where: { role: 'admin' } }),
+      // Platform administrators are separate identities, not merchant users.
+      prisma.adminAccount.count({ where: { status: 'active' } }),
       prisma.user.count({ where: { isActive: true } }),
       prisma.user.count({ where: { isVerified: true } }),
       prisma.user.count({
@@ -122,12 +124,12 @@ export class UsersService {
     return { total, admins, active, verified, joinedThisWeek };
   }
 
-  /** Admins manage other accounts; they cannot lock themselves out. */
-  async adminUpdate(actorId: string, userId: string, input: AdminUpdateUserDto) {
-    if (actorId === userId && (input.isActive === false || input.role === 'user')) {
-      throw new BadRequestException('You cannot deactivate or demote your own account');
-    }
-
+  /**
+   * Platform admins manage merchant accounts. `actorAdminId` identifies the
+   * administrator for the audit log; it can never equal a merchant id because
+   * the two identities live in separate tables.
+   */
+  async adminUpdate(actorAdminId: string, userId: string, input: AdminUpdateUserDto) {
     const existing = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
     if (!existing) throw new NotFoundException('User not found');
 
@@ -135,7 +137,6 @@ export class UsersService {
       where: { id: userId },
       data: {
         ...(input.name === undefined ? {} : { name: input.name }),
-        ...(input.role === undefined ? {} : { role: input.role }),
         ...(input.isActive === undefined ? {} : { isActive: input.isActive })
       }
     });
@@ -145,6 +146,12 @@ export class UsersService {
     if (input.isActive === false) {
       await prisma.authSession.deleteMany({ where: { userId } });
     }
+
+    logger.info('Merchant account updated by admin', {
+      actorAdminId,
+      userId,
+      fields: Object.keys(input)
+    });
 
     return this.findById(userId);
   }

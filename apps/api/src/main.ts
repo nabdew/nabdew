@@ -16,7 +16,12 @@ export interface StartedApplication {
  * so a bad checkout fails with one actionable line instead of a stack trace.
  */
 export async function start(port = Number(process.env.PORT || 3001)): Promise<StartedApplication> {
-  requireEnv(['DATABASE_URL', 'BETTER_AUTH_SECRET'], { serviceName: 'nabdew-api' });
+  requireEnv(
+    ['DATABASE_URL', 'BETTER_AUTH_SECRET', 'ADMIN_AUTH_SECRET', 'ADMIN_MFA_ENCRYPTION_KEY'],
+    {
+      serviceName: 'nabdew-api'
+    }
+  );
   await connectDatabase();
 
   const app = await createNestApp();

@@ -77,6 +77,11 @@ export class ListUsersQueryDto {
   pageSize?: number;
 }
 
+/**
+ * What a platform admin may change on a merchant account. There is no `role`
+ * field: administrator access is never granted through a merchant record, and
+ * `forbidNonWhitelisted` rejects any attempt to send one.
+ */
 export class AdminUpdateUserDto {
   @IsOptional()
   @IsString()
@@ -84,10 +89,6 @@ export class AdminUpdateUserDto {
   @MaxLength(80)
   @Matches(NAME, { message: 'Use letters, spaces, hyphens or apostrophes for the name.' })
   name?: string;
-
-  @IsOptional()
-  @IsIn(ROLES)
-  role?: Role;
 
   @IsOptional()
   @IsBoolean()

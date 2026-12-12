@@ -137,3 +137,138 @@ model UserProfile {
 
   @@map("user_profiles")
 }
+
+// ── Platform administrators ───────────────────────────────────────────────────
+// Deliberately separate from merchant identities (`User` / Better Auth). Admin
+// accounts are created only by the operator CLI (`pnpm admin create`); no HTTP
+// route writes this table. `User.role` grants no administrative access.
+
+enum AdminRole {
+  super_admin
+  admin
+  support
+}
+
+enum AdminStatus {
+  pending_mfa
+  active
+  suspended
+  disabled
+}
+
+enum AdminChallengePurpose {
+  mfa_verify
+  mfa_enroll
+}
+
+enum AdminAuditOutcome {
+  success
+  failure
+}
+
+model AdminAccount {
+  id                     String      @id @db.Uuid
+  /// Always stored normalised (trimmed, lowercase); enforced by a CHECK constraint.
+  email                  String      @unique @db.VarChar(254)
+  name                   String      @db.VarChar(80)
+  role                   AdminRole   @default(admin)
+  status                 AdminStatus @default(pending_mfa)
+  /// Argon2id PHC string.
+  passwordHash           String
+  passwordChangedAt      DateTime    @default(now())
+  mfaEnabled             Boolean     @default(false)
+  /// AES-256-GCM sealed TOTP secret (key outside the database).
+  mfaSecretEnc           String?
+  /// Last accepted TOTP time step; codes at or before it are rejected as replays.
+  mfaLastUsedStep        Int?
+  mfaEnrolledAt          DateTime?
+  mfaEnrollmentExpiresAt DateTime?
+  lastLoginAt            DateTime?
+  createdBy              String?     @db.VarChar(120)
+  createdAt              DateTime    @default(now())
+  updatedAt              DateTime    @updatedAt
+
+  challenges AdminAuthChallenge[]
+  sessions   AdminSession[]
+
+  @@index([status])
+  @@map("admin_accounts")
+}
+
+/// Short-lived, single-use proof that the password step succeeded. Never a session.
+model AdminAuthChallenge {
+  id               String                @id @db.Uuid
+  adminId          String                @db.Uuid
+  /// SHA-256 of the challenge token handed to the client.
+  tokenHash        String                @unique @db.Char(64)
+  purpose          AdminChallengePurpose
+  expiresAt        DateTime
+  consumedAt       DateTime?
+  failedAttempts   Int                   @default(0)
+  /// Enrollment only: sealed TOTP secret awaiting its first valid code.
+  pendingSecretEnc String?
+  ipAddress        String?               @db.VarChar(64)
+  userAgent        String?               @db.VarChar(512)
+  createdAt        DateTime              @default(now())
+
+  admin AdminAccount @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([expiresAt])
+  @@map("admin_auth_challenges")
+}
+
+/// Fully authenticated (password + MFA) admin session. Created only after MFA.
+model AdminSession {
+  id            String    @id @db.Uuid
+  adminId       String    @db.Uuid
+  /// SHA-256 of the cookie value; the raw token is never stored.
+  tokenHash     String    @unique @db.Char(64)
+  createdAt     DateTime  @default(now())
+  lastSeenAt    DateTime
+  expiresAt     DateTime
+  mfaVerifiedAt DateTime
+  revokedAt     DateTime?
+  revokedReason String?   @db.VarChar(64)
+  ipAddress     String?   @db.VarChar(64)
+  userAgent     String?   @db.VarChar(512)
+
+  admin AdminAccount @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId, revokedAt])
+  @@index([expiresAt])
+  @@map("admin_sessions")
+}
+
+/// Append-only authentication audit trail. No foreign keys, so history outlives accounts.
+model AdminAuditEvent {
+  id                 String            @id @db.Uuid
+  event              String            @db.VarChar(64)
+  outcome            AdminAuditOutcome
+  adminId            String?           @db.Uuid
+  sessionId          String?           @db.Uuid
+  ipAddress          String?           @db.VarChar(64)
+  userAgent          String?           @db.VarChar(512)
+  /// Keyed hash of an unverified identifier such as an attempted email.
+  subjectFingerprint String?           @db.VarChar(64)
+  reason             String?           @db.VarChar(120)
+  actor              String?           @db.VarChar(120)
+  createdAt          DateTime          @default(now())
+
+  @@index([adminId, createdAt])
+  @@index([event, createdAt])
+  @@index([createdAt])
+  @@map("admin_audit_events")
+}
+
+/// Brute-force counters keyed by HMAC fingerprints (no raw emails or IPs).
+model AdminAuthThrottle {
+  key             String    @id @db.VarChar(128)
+  count           Int
+  windowStartedAt DateTime
+  blockedUntil    DateTime?
+  updatedAt       DateTime  @updatedAt
+
+  @@index([updatedAt])
+  @@map("admin_auth_throttles")
+}

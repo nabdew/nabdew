@@ -8,10 +8,14 @@ import {
 import type { Request, Response } from 'express';
 import { Prisma } from '../generated/prisma/client';
 import logger from '../../shared/logger';
+import { AdminAuthError } from '../modules/admin-auth/core/errors';
 
 /**
  * One JSON error shape for the whole API. Prisma constraint failures become
  * meaningful HTTP responses instead of leaking database internals.
+ *
+ * Admin authentication errors add a stable machine-readable `code` (and a
+ * `Retry-After` header when rate limited) so clients never parse messages.
  */
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
@@ -22,8 +26,16 @@ export class ApiExceptionFilter implements ExceptionFilter {
 
     let status: number = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'Something went wrong';
+    let code: string | undefined;
+    let retryAfter: number | undefined;
 
-    if (exception instanceof HttpException) {
+    if (exception instanceof AdminAuthError) {
+      status = exception.status;
+      message = exception.message;
+      code = exception.code;
+      retryAfter = exception.retryAfterSeconds;
+      if (retryAfter) response.setHeader('Retry-After', String(retryAfter));
+    } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       const body = exception.getResponse();
       if (typeof body === 'string') {
@@ -31,6 +43,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
       } else if (body && typeof body === 'object') {
         const detail = (body as { message?: unknown }).message;
         message = Array.isArray(detail) ? detail.join('. ') : String(detail || exception.message);
+        const detailCode = (body as { code?: unknown }).code;
+        if (typeof detailCode === 'string') code = detailCode;
       }
     } else if (exception instanceof Prisma.PrismaClientKnownRequestError) {
       if (exception.code === 'P2002') {
@@ -51,6 +65,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
       statusCode: status,
       error: HttpStatus[status] || 'Error',
       message,
+      ...(code ? { code } : {}),
+      ...(retryAfter ? { retryAfter } : {}),
       path: request.originalUrl
     });
   }

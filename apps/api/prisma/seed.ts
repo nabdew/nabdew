@@ -9,27 +9,23 @@ import logger from '../shared/logger';
  * Accounts are created through Better Auth so password hashing, the auth user
  * row and the domain user hook all run exactly as they do for a real sign-up.
  * The script is idempotent: existing accounts are only brought back to a known
- * state (verified, and admin for the admin account).
+ * state (verified, active).
+ *
+ * Only merchant fixtures are seeded. Platform administrators are a separate
+ * identity with mandatory MFA and are never seeded with a known password:
+ * create one with `pnpm admin create --email … --name …`.
  */
 interface SeedAccount {
   email: string;
   password: string;
   name: string;
-  role: 'user' | 'admin';
 }
 
 const accounts: SeedAccount[] = [
   {
-    email: (process.env.ADMIN_EMAIL || 'admin@nabdew.local').toLowerCase(),
-    password: process.env.ADMIN_PASSWORD || 'NabdewAdmin!2026',
-    name: 'Nabdew Admin',
-    role: 'admin'
-  },
-  {
     email: 'demo@nabdew.local',
     password: process.env.DEMO_USER_PASSWORD || 'NabdewDemo!2026',
-    name: 'Demo Member',
-    role: 'user'
+    name: 'Demo Member'
   }
 ];
 
@@ -50,7 +46,8 @@ async function seedAccount(auth: Awaited<ReturnType<typeof getAuth>>, account: S
   const authUser = await prisma.authUser.findUniqueOrThrow({ where: { email: account.email } });
 
   // Seeded accounts skip the inbox: they are development fixtures, not real
-  // sign-ups. Real accounts still have to click the emailed link.
+  // sign-ups. Real accounts still have to click the emailed link. The merchant
+  // `role` is pinned to 'user': it grants no administrative access either way.
   await prisma.authUser.update({
     where: { id: authUser.id },
     data: { emailVerified: true }
@@ -58,12 +55,12 @@ async function seedAccount(auth: Awaited<ReturnType<typeof getAuth>>, account: S
 
   await prisma.user.upsert({
     where: { id: authUser.id },
-    update: { role: account.role, isActive: true, isVerified: true },
+    update: { role: 'user', isActive: true, isVerified: true },
     create: {
       id: authUser.id,
       email: account.email,
       name: account.name,
-      role: account.role,
+      role: 'user',
       isActive: true,
       isVerified: true,
       profile: { create: {} }
@@ -71,8 +68,7 @@ async function seedAccount(auth: Awaited<ReturnType<typeof getAuth>>, account: S
   });
 
   logger.info(existing ? 'Seed account refreshed' : 'Seed account created', {
-    email: account.email,
-    role: account.role
+    email: account.email
   });
 }
 
@@ -89,7 +85,8 @@ async function main() {
   }
 
   logger.info('Seed complete', {
-    accounts: accounts.map((account) => `${account.email} (${account.role})`)
+    accounts: accounts.map((account) => account.email),
+    next: 'Create an administrator with: pnpm admin create --email <email> --name <name>'
   });
 
   await disconnectDatabase();
