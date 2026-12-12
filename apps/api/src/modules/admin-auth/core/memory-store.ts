@@ -1,6 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import type { AdminAuthStore, AuditSink, ThrottleState, ThrottleStore } from './store';
-import type { AdminRecord, AuditEntry, ChallengeRecord, SessionRecord } from './types';
+import type {
+  AdminAuthStore,
+  AuditSink,
+  OwnedRevocation,
+  ThrottleState,
+  ThrottleStore
+} from './store';
+import type {
+  AdminRecord,
+  AuditEntry,
+  ChallengeRecord,
+  ReauthChallengeRecord,
+  SessionRecord
+} from './types';
 
 /**
  * In-memory implementation of the persistence ports with the same conditional
@@ -12,6 +24,7 @@ export class MemoryAdminAuthStore implements AdminAuthStore, AuditSink, Throttle
   readonly challenges = new Map<string, ChallengeRecord>();
   readonly sessions = new Map<string, SessionRecord>();
   readonly auditLog: AuditEntry[] = [];
+  readonly reauthChallenges = new Map<string, ReauthChallengeRecord>();
   readonly throttles = new Map<string, ThrottleState & { windowStartedAt: Date }>();
 
   addAdmin(admin: Partial<AdminRecord> & Pick<AdminRecord, 'email' | 'passwordHash'>): AdminRecord {
@@ -139,6 +152,127 @@ export class MemoryAdminAuthStore implements AdminAuthStore, AuditSink, Throttle
       }
     }
     return count;
+  }
+
+  async listActiveSessions(adminId: string, at: Date, idleSince: Date) {
+    return [...this.sessions.values()]
+      .filter(
+        (s) =>
+          s.adminId === adminId &&
+          !s.revokedAt &&
+          s.expiresAt.getTime() > at.getTime() &&
+          s.lastSeenAt.getTime() > idleSince.getTime()
+      )
+      .map((s) => ({ ...s }));
+  }
+  async revokeOwnedSession(
+    adminId: string,
+    sessionId: string,
+    reason: string,
+    at: Date
+  ): Promise<OwnedRevocation> {
+    const session = this.sessions.get(sessionId);
+    if (!session) return 'not_found';
+    if (session.adminId !== adminId) return 'foreign';
+    if (session.revokedAt || session.expiresAt.getTime() <= at.getTime()) return 'already_inactive';
+    session.revokedAt = at;
+    session.revokedReason = reason;
+    return 'revoked';
+  }
+  async revokeOtherSessions(
+    adminId: string,
+    keepSessionId: string,
+    reason: string,
+    at: Date,
+    idleSince: Date
+  ) {
+    const keep = this.sessions.get(keepSessionId);
+    if (
+      !keep ||
+      keep.adminId !== adminId ||
+      keep.revokedAt ||
+      keep.expiresAt.getTime() <= at.getTime() ||
+      keep.lastSeenAt.getTime() <= idleSince.getTime()
+    ) {
+      return null;
+    }
+    let count = 0;
+    for (const session of this.sessions.values()) {
+      if (session.adminId === adminId && session.id !== keepSessionId && !session.revokedAt) {
+        session.revokedAt = at;
+        session.revokedReason = reason;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  async createReauthChallenge(input: Parameters<AdminAuthStore['createReauthChallenge']>[0]) {
+    for (const c of this.reauthChallenges.values()) {
+      if (
+        c.sessionId === input.sessionId &&
+        c.action === input.action &&
+        c.resourceId === input.resourceId &&
+        !c.verifiedAt &&
+        !c.consumedAt
+      ) {
+        c.consumedAt = input.at;
+      }
+    }
+    const record: ReauthChallengeRecord = {
+      id: randomUUID(),
+      adminId: input.adminId,
+      sessionId: input.sessionId,
+      tokenHash: input.tokenHash,
+      action: input.action,
+      resourceId: input.resourceId,
+      expiresAt: input.expiresAt,
+      failedAttempts: 0,
+      verifiedAt: null,
+      grantExpiresAt: null,
+      usedAt: null,
+      consumedAt: null,
+      createdAt: input.at
+    };
+    this.reauthChallenges.set(record.id, record);
+    return { ...record };
+  }
+  async findReauthChallengeByTokenHash(tokenHash: string) {
+    const found = [...this.reauthChallenges.values()].find((c) => c.tokenHash === tokenHash);
+    return found ? { ...found } : null;
+  }
+  async recordReauthFailure(challengeId: string) {
+    const c = this.reauthChallenges.get(challengeId)!;
+    c.failedAttempts += 1;
+    return c.failedAttempts;
+  }
+  async consumeReauthChallenge(challengeId: string, at: Date) {
+    const c = this.reauthChallenges.get(challengeId);
+    if (c && !c.consumedAt) c.consumedAt = at;
+  }
+  async markReauthVerified(challengeId: string, at: Date, grantExpiresAt: Date) {
+    const c = this.reauthChallenges.get(challengeId);
+    if (!c || c.verifiedAt || c.consumedAt || c.expiresAt.getTime() <= at.getTime()) return false;
+    c.verifiedAt = at;
+    c.grantExpiresAt = grantExpiresAt;
+    return true;
+  }
+  async useReauthGrant(input: Parameters<AdminAuthStore['useReauthGrant']>[0]) {
+    const grant = [...this.reauthChallenges.values()].find(
+      (c) =>
+        c.adminId === input.adminId &&
+        c.sessionId === input.sessionId &&
+        c.action === input.action &&
+        c.resourceId === input.resourceId &&
+        c.verifiedAt &&
+        !c.usedAt &&
+        !c.consumedAt &&
+        c.grantExpiresAt &&
+        c.grantExpiresAt.getTime() > input.at.getTime()
+    );
+    if (!grant) return false;
+    grant.usedAt = input.at;
+    return true;
   }
 
   // AuditSink

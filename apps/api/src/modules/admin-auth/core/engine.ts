@@ -39,6 +39,8 @@ export interface AdminAuthConfig {
     loginPerAccount: ThrottleRule;
     mfaPerIp: ThrottleRule;
     mfaPerAdmin: ThrottleRule;
+    /** Well-formed but unknown/revoked session tokens from one IP (hijack probing). */
+    invalidSessionPerIp: ThrottleRule;
   };
 }
 
@@ -59,7 +61,8 @@ export function defaultAdminAuthConfig(
       loginPerIp: { limit: 20, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE },
       loginPerAccount: { limit: 5, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE },
       mfaPerIp: { limit: 30, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE },
-      mfaPerAdmin: { limit: 5, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE }
+      mfaPerAdmin: { limit: 5, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE },
+      invalidSessionPerIp: { limit: 20, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE }
     },
     ...overrides
   };
@@ -76,10 +79,19 @@ export interface AdminPrincipal {
   session: {
     id: string;
     createdAt: Date;
+    lastActiveAt: Date;
     expiresAt: Date;
     idleExpiresAt: Date;
     mfaVerifiedAt: Date;
   };
+}
+
+export interface AuthenticateOptions {
+  /**
+   * Whether this request counts as activity for the idle timeout. Background
+   * polling passes false so it can observe a session without keeping it alive.
+   */
+  touch?: boolean;
 }
 
 export interface LoginResult {
@@ -122,6 +134,8 @@ export interface AdminAuthEngineDeps {
   config: AdminAuthConfig;
   now?: () => Date;
   onAuditError?: (error: unknown) => void;
+  /** Called when a dependency fails during session validation (then: fail closed). */
+  onInfrastructureError?: (error: unknown) => void;
 }
 
 /** Associated data binding a sealed MFA secret to exactly one admin. */
@@ -143,6 +157,7 @@ export class AdminAuthEngine {
   private readonly config: AdminAuthConfig;
   private readonly now: () => Date;
   private readonly onAuditError: (error: unknown) => void;
+  private readonly onInfrastructureError: (error: unknown) => void;
 
   constructor(deps: AdminAuthEngineDeps) {
     this.store = deps.store;
@@ -153,6 +168,7 @@ export class AdminAuthEngine {
     this.config = deps.config;
     this.now = deps.now ?? (() => new Date());
     this.onAuditError = deps.onAuditError ?? (() => undefined);
+    this.onInfrastructureError = deps.onInfrastructureError ?? (() => undefined);
     if (!deps.config.fingerprintSecret || deps.config.fingerprintSecret.length < 32) {
       throw new Error('Admin auth fingerprint secret must contain at least 32 characters');
     }
@@ -338,15 +354,50 @@ export class AdminAuthEngine {
 
   // ── Session lifecycle ───────────────────────────────────────────────────────
 
+  /**
+   * Request-time session validation, run on every protected admin request.
+   * Order: exists → not revoked → absolute lifetime → idle timeout → account
+   * still eligible. The database row is authoritative and nothing is cached,
+   * so a revocation made through any API instance applies to the very next
+   * request everywhere. Any dependency failure fails closed (503), never open.
+   */
   async authenticate(
     sessionToken: string | null | undefined,
-    ctx: RequestContext
+    ctx: RequestContext,
+    options: AuthenticateOptions = {}
+  ): Promise<AdminPrincipal> {
+    try {
+      return await this.validateSession(sessionToken, ctx, options.touch ?? true);
+    } catch (error) {
+      if (error instanceof AdminAuthError) throw error;
+      this.onInfrastructureError(error);
+      throw new AdminAuthError('auth_unavailable');
+    }
+  }
+
+  private async validateSession(
+    sessionToken: string | null | undefined,
+    ctx: RequestContext,
+    touch: boolean
   ): Promise<AdminPrincipal> {
     if (!isWellFormedToken(sessionToken)) throw new AdminAuthError('unauthenticated');
     const found = await this.store.findSessionByTokenHash(hashToken(sessionToken));
-    if (!found || found.session.revokedAt) throw new AdminAuthError('unauthenticated');
+    if (!found) {
+      await this.invalidSessionAttempt(ctx, null, null, 'unknown_token');
+      throw new AdminAuthError('unauthenticated');
+    }
 
     const { session, admin } = found;
+    if (session.revokedAt) {
+      await this.invalidSessionAttempt(
+        ctx,
+        admin.id,
+        session.id,
+        `revoked:${session.revokedReason ?? 'unknown'}`
+      );
+      throw new AdminAuthError('unauthenticated');
+    }
+
     const now = this.now();
     const idleDeadline = session.lastSeenAt.getTime() + this.config.sessionIdleMs;
     if (session.expiresAt.getTime() <= now.getTime() || idleDeadline <= now.getTime()) {
@@ -370,11 +421,36 @@ export class AdminAuthEngine {
     }
 
     let lastSeenAt = session.lastSeenAt;
-    if (now.getTime() - session.lastSeenAt.getTime() >= this.config.sessionTouchIntervalMs) {
+    if (
+      touch &&
+      now.getTime() - session.lastSeenAt.getTime() >= this.config.sessionTouchIntervalMs
+    ) {
       await this.store.touchSession(session.id, now);
       lastSeenAt = now;
     }
     return this.principal(admin, { ...session, lastSeenAt });
+  }
+
+  /** Counts probing with stale or guessed cookies and flags a source that keeps trying. */
+  private async invalidSessionAttempt(
+    ctx: RequestContext,
+    adminId: string | null,
+    sessionId: string | null,
+    reason: string
+  ): Promise<void> {
+    const key = `session-invalid-ip:${this.fp('ip', ctx.ip ?? 'unknown')}`;
+    const blocked = await this.throttle.fail(this.config.limits.invalidSessionPerIp, key);
+    // Known-but-dead sessions are audited one by one; random tokens only in aggregate.
+    if (adminId) {
+      await this.audit('invalid_session_access', 'failure', ctx, { adminId, sessionId, reason });
+    }
+    if (blocked) {
+      await this.audit('suspicious_activity', 'failure', ctx, {
+        adminId,
+        sessionId,
+        reason: 'invalid_session_threshold'
+      });
+    }
   }
 
   async logout(sessionToken: string | null | undefined, ctx: RequestContext): Promise<void> {
@@ -417,6 +493,11 @@ export class AdminAuthEngine {
       userAgent: ctx.userAgent
     });
     await this.store.recordLogin(admin.id, now);
+    await this.audit('session_created', 'success', ctx, {
+      adminId: admin.id,
+      sessionId: session.id,
+      reason: 'password+totp'
+    });
     await this.audit('login_succeeded', 'success', ctx, {
       adminId: admin.id,
       sessionId: session.id
@@ -531,6 +612,7 @@ export class AdminAuthEngine {
       session: {
         id: session.id,
         createdAt: session.createdAt,
+        lastActiveAt: session.lastSeenAt,
         expiresAt: session.expiresAt,
         idleExpiresAt: new Date(Math.min(idle, session.expiresAt.getTime())),
         mfaVerifiedAt: session.mfaVerifiedAt

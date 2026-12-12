@@ -3,8 +3,11 @@ import type {
   AuditEntry,
   ChallengePurpose,
   ChallengeRecord,
+  ReauthChallengeRecord,
   SessionRecord
 } from './types';
+
+export type OwnedRevocation = 'revoked' | 'already_inactive' | 'not_found' | 'foreign';
 
 /**
  * Persistence port for admin authentication. Every method that changes
@@ -47,6 +50,59 @@ export interface AdminAuthStore {
   touchSession(sessionId: string, at: Date): Promise<void>;
   revokeSession(sessionId: string, reason: string, at: Date): Promise<boolean>;
   revokeAllSessions(adminId: string, reason: string, at: Date): Promise<number>;
+
+  // ── Session management (BE-A-AUTH-02) ──
+  /** Sessions of one admin that are unrevoked, within absolute lifetime and not idle. */
+  listActiveSessions(adminId: string, at: Date, idleSince: Date): Promise<SessionRecord[]>;
+  /**
+   * Revoke `sessionId` only if it belongs to `adminId`. The ownership test is
+   * part of the write itself, so a foreign id can never be revoked.
+   * 'foreign' is for the audit trail only and must not reach the client.
+   */
+  revokeOwnedSession(
+    adminId: string,
+    sessionId: string,
+    reason: string,
+    at: Date
+  ): Promise<OwnedRevocation>;
+  /**
+   * In one transaction: confirm `keepSessionId` is still an active session of
+   * `adminId`, then revoke every other unrevoked session of that admin.
+   * Returns null (and changes nothing) when the kept session is no longer active.
+   */
+  revokeOtherSessions(
+    adminId: string,
+    keepSessionId: string,
+    reason: string,
+    at: Date,
+    idleSince: Date
+  ): Promise<number | null>;
+
+  // ── Reauthentication ──
+  /** Creates a challenge and invalidates pending ones for the same session/action/resource. */
+  createReauthChallenge(input: {
+    adminId: string;
+    sessionId: string;
+    tokenHash: string;
+    action: string;
+    resourceId: string | null;
+    expiresAt: Date;
+    at: Date;
+  }): Promise<ReauthChallengeRecord>;
+  findReauthChallengeByTokenHash(tokenHash: string): Promise<ReauthChallengeRecord | null>;
+  recordReauthFailure(challengeId: string): Promise<number>;
+  /** Invalidate without granting. */
+  consumeReauthChallenge(challengeId: string, at: Date): Promise<void>;
+  /** pending → verified. False if already verified/consumed or expired. */
+  markReauthVerified(challengeId: string, at: Date, grantExpiresAt: Date): Promise<boolean>;
+  /** Use one unexpired grant for exactly this admin/session/action/resource. */
+  useReauthGrant(input: {
+    adminId: string;
+    sessionId: string;
+    action: string;
+    resourceId: string | null;
+    at: Date;
+  }): Promise<boolean>;
 }
 
 export interface AuditSink {

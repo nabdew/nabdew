@@ -73,9 +73,18 @@ export type AuditEvent =
   | 'mfa_replay_rejected'
   | 'mfa_enrollment_started'
   | 'mfa_enrolled'
+  | 'session_created'
   | 'session_expired'
   | 'session_revoked'
+  | 'session_revoke_denied'
+  | 'sessions_revoked_bulk'
+  | 'invalid_session_access'
   | 'logout'
+  | 'reauth_required'
+  | 'reauth_challenge_created'
+  | 'reauth_succeeded'
+  | 'reauth_failed'
+  | 'sensitive_action_authorized'
   | 'suspicious_activity'
   | 'admin_provisioned'
   | 'admin_status_changed'
@@ -94,4 +103,28 @@ export interface AuditEntry {
   reason?: string | null;
   actor?: string | null;
   at: Date;
+}
+
+/** Logical session states. Only ACTIVE sessions authenticate; the rest are derived, not stored. */
+export type SessionStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED';
+
+/**
+ * Proof-of-presence for one sensitive action. Lifecycle:
+ * pending → verified (a short-lived grant) → used; or pending → consumed
+ * (expired, exhausted, or superseded) without ever granting anything.
+ */
+export interface ReauthChallengeRecord {
+  id: string;
+  adminId: string;
+  sessionId: string;
+  tokenHash: string;
+  action: string;
+  resourceId: string | null;
+  expiresAt: Date;
+  failedAttempts: number;
+  verifiedAt: Date | null;
+  grantExpiresAt: Date | null;
+  usedAt: Date | null;
+  consumedAt: Date | null;
+  createdAt: Date;
 }

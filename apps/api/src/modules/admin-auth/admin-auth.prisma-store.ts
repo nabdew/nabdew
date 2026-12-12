@@ -1,9 +1,26 @@
-import type { AdminAccount, AdminAuthChallenge, AdminSession } from '../../generated/prisma/client';
+import type {
+  AdminAccount,
+  AdminAuthChallenge,
+  AdminReauthChallenge,
+  AdminSession
+} from '../../generated/prisma/client';
 import { prisma } from '../../../shared/database';
 import { newId } from '../../../shared/ids';
 import logger from '../../../shared/logger';
-import type { AdminAuthStore, AuditSink, ThrottleState, ThrottleStore } from './core/store';
-import type { AdminRecord, AuditEntry, ChallengeRecord, SessionRecord } from './core/types';
+import type {
+  AdminAuthStore,
+  AuditSink,
+  OwnedRevocation,
+  ThrottleState,
+  ThrottleStore
+} from './core/store';
+import type {
+  AdminRecord,
+  AuditEntry,
+  ChallengeRecord,
+  ReauthChallengeRecord,
+  SessionRecord
+} from './core/types';
 
 function toAdmin(row: AdminAccount): AdminRecord {
   return {
@@ -50,6 +67,24 @@ function toSession(row: AdminSession): SessionRecord {
     revokedReason: row.revokedReason,
     ipAddress: row.ipAddress,
     userAgent: row.userAgent
+  };
+}
+
+function toReauth(row: AdminReauthChallenge): ReauthChallengeRecord {
+  return {
+    id: row.id,
+    adminId: row.adminId,
+    sessionId: row.sessionId,
+    tokenHash: row.tokenHash,
+    action: row.action,
+    resourceId: row.resourceId,
+    expiresAt: row.expiresAt,
+    failedAttempts: row.failedAttempts,
+    verifiedAt: row.verifiedAt,
+    grantExpiresAt: row.grantExpiresAt,
+    usedAt: row.usedAt,
+    consumedAt: row.consumedAt,
+    createdAt: row.createdAt
   };
 }
 
@@ -198,6 +233,157 @@ export class PrismaAdminAuthStore implements AdminAuthStore {
     });
     return count;
   }
+
+  // ── Session management (BE-A-AUTH-02) ──
+
+  async listActiveSessions(adminId: string, at: Date, idleSince: Date) {
+    const rows = await prisma.adminSession.findMany({
+      where: {
+        adminId,
+        revokedAt: null,
+        expiresAt: { gt: at },
+        lastSeenAt: { gt: idleSince }
+      },
+      orderBy: { lastSeenAt: 'desc' }
+    });
+    return rows.map(toSession);
+  }
+
+  async revokeOwnedSession(
+    adminId: string,
+    sessionId: string,
+    reason: string,
+    at: Date
+  ): Promise<OwnedRevocation> {
+    // Ownership is part of the WHERE clause: a foreign id matches nothing.
+    const { count } = await prisma.adminSession.updateMany({
+      where: { id: sessionId, adminId, revokedAt: null, expiresAt: { gt: at } },
+      data: { revokedAt: at, revokedReason: reason.slice(0, 64) }
+    });
+    if (count === 1) return 'revoked';
+    const row = await prisma.adminSession.findUnique({
+      where: { id: sessionId },
+      select: { adminId: true }
+    });
+    if (!row) return 'not_found';
+    return row.adminId === adminId ? 'already_inactive' : 'foreign';
+  }
+
+  async revokeOtherSessions(
+    adminId: string,
+    keepSessionId: string,
+    reason: string,
+    at: Date,
+    idleSince: Date
+  ) {
+    return prisma.$transaction(async (tx) => {
+      // Lock every live session of this admin in a fixed order. Two concurrent
+      // "revoke others" calls serialize here instead of deadlocking, and the
+      // second one re-reads rows the first one revoked.
+      const live = await tx.$queryRaw<Array<{ id: string; expiresAt: Date; lastSeenAt: Date }>>`
+        SELECT "id", "expiresAt", "lastSeenAt"
+        FROM "admin_sessions"
+        WHERE "adminId" = ${adminId}::uuid AND "revokedAt" IS NULL
+        ORDER BY "id"
+        FOR UPDATE`;
+      const keep = live.find((row) => row.id === keepSessionId);
+      if (
+        !keep ||
+        new Date(keep.expiresAt).getTime() <= at.getTime() ||
+        new Date(keep.lastSeenAt).getTime() <= idleSince.getTime()
+      ) {
+        return null;
+      }
+      const { count } = await tx.adminSession.updateMany({
+        where: { adminId, id: { not: keepSessionId }, revokedAt: null },
+        data: { revokedAt: at, revokedReason: reason.slice(0, 64) }
+      });
+      return count;
+    });
+  }
+
+  async createReauthChallenge(input: Parameters<AdminAuthStore['createReauthChallenge']>[0]) {
+    const [, row] = await prisma.$transaction([
+      // At most one pending challenge per session + action + resource.
+      prisma.adminReauthChallenge.updateMany({
+        where: {
+          sessionId: input.sessionId,
+          action: input.action,
+          resourceId: input.resourceId,
+          verifiedAt: null,
+          consumedAt: null
+        },
+        data: { consumedAt: input.at }
+      }),
+      prisma.adminReauthChallenge.create({
+        data: {
+          id: newId(),
+          adminId: input.adminId,
+          sessionId: input.sessionId,
+          tokenHash: input.tokenHash,
+          action: input.action,
+          resourceId: input.resourceId,
+          expiresAt: input.expiresAt,
+          createdAt: input.at
+        }
+      })
+    ]);
+    return toReauth(row);
+  }
+
+  async findReauthChallengeByTokenHash(tokenHash: string) {
+    const row = await prisma.adminReauthChallenge.findUnique({ where: { tokenHash } });
+    return row ? toReauth(row) : null;
+  }
+
+  async recordReauthFailure(challengeId: string) {
+    const row = await prisma.adminReauthChallenge.update({
+      where: { id: challengeId },
+      data: { failedAttempts: { increment: 1 } },
+      select: { failedAttempts: true }
+    });
+    return row.failedAttempts;
+  }
+
+  async consumeReauthChallenge(challengeId: string, at: Date) {
+    await prisma.adminReauthChallenge.updateMany({
+      where: { id: challengeId, consumedAt: null },
+      data: { consumedAt: at }
+    });
+  }
+
+  async markReauthVerified(challengeId: string, at: Date, grantExpiresAt: Date) {
+    const { count } = await prisma.adminReauthChallenge.updateMany({
+      where: { id: challengeId, verifiedAt: null, consumedAt: null, expiresAt: { gt: at } },
+      data: { verifiedAt: at, grantExpiresAt }
+    });
+    return count === 1;
+  }
+
+  async useReauthGrant(input: Parameters<AdminAuthStore['useReauthGrant']>[0]) {
+    const scope = {
+      adminId: input.adminId,
+      sessionId: input.sessionId,
+      action: input.action,
+      resourceId: input.resourceId,
+      verifiedAt: { not: null },
+      usedAt: null,
+      consumedAt: null,
+      grantExpiresAt: { gt: input.at }
+    };
+    const grant = await prisma.adminReauthChallenge.findFirst({
+      where: scope,
+      orderBy: { verifiedAt: 'asc' },
+      select: { id: true }
+    });
+    if (!grant) return false;
+    // Conditional claim: of two concurrent requests, exactly one gets the grant.
+    const { count } = await prisma.adminReauthChallenge.updateMany({
+      where: { ...scope, id: grant.id },
+      data: { usedAt: input.at }
+    });
+    return count === 1;
+  }
 }
 
 /** Writes the audit table and mirrors a one-line structured log for SIEM shipping. */
@@ -271,15 +457,31 @@ export class PrismaThrottleStore implements ThrottleStore {
 export async function purgeExpiredAdminAuthState(now = new Date()) {
   const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-  const [challenges, throttles, sessions] = await Promise.all([
+  const [challenges, reauthChallenges, throttles, sessions] = await Promise.all([
     prisma.adminAuthChallenge.deleteMany({ where: { expiresAt: { lt: dayAgo } } }),
+    // A reauth row is dead once both its answer window and any grant have lapsed.
+    prisma.adminReauthChallenge.deleteMany({
+      where: {
+        expiresAt: { lt: dayAgo },
+        OR: [{ grantExpiresAt: null }, { grantExpiresAt: { lt: dayAgo } }]
+      }
+    }),
     prisma.adminAuthThrottle.deleteMany({
       where: {
         updatedAt: { lt: dayAgo },
         OR: [{ blockedUntil: null }, { blockedUntil: { lt: now } }]
       }
     }),
-    prisma.adminSession.deleteMany({ where: { expiresAt: { lt: monthAgo } } })
+    // Only sessions that can no longer authenticate: past their absolute expiry,
+    // or revoked, for longer than the retention window. Audit rows are kept.
+    prisma.adminSession.deleteMany({
+      where: { OR: [{ expiresAt: { lt: monthAgo } }, { revokedAt: { lt: monthAgo } }] }
+    })
   ]);
-  return { challenges: challenges.count, throttles: throttles.count, sessions: sessions.count };
+  return {
+    challenges: challenges.count,
+    reauthChallenges: reauthChallenges.count,
+    throttles: throttles.count,
+    sessions: sessions.count
+  };
 }

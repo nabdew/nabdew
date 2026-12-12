@@ -110,7 +110,12 @@ apps/
 | POST   | `/api/v1/admin/auth/logout`                 | admin        | revoke session, clear cookie           |
 | GET    | `/api/v1/admin/users`                       | `users:read` | search/filter/paginate accounts        |
 | GET    | `/api/v1/admin/users/stats`                 | `users:read` | account counters                       |
-| PATCH  | `/api/v1/admin/users/:id`                   | `users:write`| change name or activation              |
+| PATCH  | `/api/v1/admin/users/:id`                   | `users:write`| change name or activation (reauth)     |
+| GET    | `/api/v1/admin/auth/sessions`               | admin        | my active sessions, current flagged    |
+| DELETE | `/api/v1/admin/auth/sessions/:id`           | admin        | revoke one of my sessions (reauth)     |
+| POST   | `/api/v1/admin/auth/sessions/revoke-others` | admin        | revoke all my other sessions (reauth)  |
+| POST   | `/api/v1/admin/auth/reauthenticate`         | admin        | start step-up for a sensitive action   |
+| POST   | `/api/v1/admin/auth/reauthenticate/verify`  | admin        | password + TOTP → single-use grant     |
 
 ## Commands
 

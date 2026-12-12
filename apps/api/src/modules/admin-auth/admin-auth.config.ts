@@ -2,6 +2,9 @@ import logger from '../../../shared/logger';
 import { trustedOrigins } from '../../../shared/env';
 import { AdminAuthEngine, defaultAdminAuthConfig } from './core/engine';
 import { PasswordHasher } from './core/password-hasher';
+import { AdminReauthService } from './core/reauth';
+import { parseReauthFactors } from './core/sensitive-actions';
+import { AdminSessionManager } from './core/sessions';
 import { SecretBox } from './core/secret-box';
 import { Throttle } from './core/throttle';
 import {
@@ -27,7 +30,7 @@ const INSECURE = new Set(['change-me', 'secret', 'password', 'changeme']);
 function minutes(value: string | undefined, fallback: number, min: number, max: number): number {
   const parsed = value === undefined || value === '' ? fallback : Number(value);
   if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
-    throw new Error(`Admin session duration must be an integer between ${min} and ${max} minutes`);
+    throw new Error(`Admin auth duration must be an integer between ${min} and ${max} minutes`);
   }
   return parsed;
 }
@@ -58,8 +61,20 @@ export function loadAdminAuthSettings(env: Env = process.env): AdminAuthSettings
   };
 }
 
-/** Build the production engine. Throws (and so blocks boot) on weak configuration. */
-export function createAdminAuthEngine(env: Env = process.env): AdminAuthEngine {
+export interface AdminAuthServices {
+  engine: AdminAuthEngine;
+  sessions: AdminSessionManager;
+  reauth: AdminReauthService;
+  /** Minutes between cleanup runs; 0 disables the in-process job. */
+  cleanupIntervalMinutes: number;
+}
+
+/**
+ * Build the production admin auth services from the environment. One store,
+ * throttle and audit sink are shared, so every service sees the same state.
+ * Throws (and so blocks boot) on weak or invalid configuration.
+ */
+export function createAdminAuthServices(env: Env = process.env): AdminAuthServices {
   const fingerprintSecret = env.ADMIN_AUTH_SECRET || '';
   if (fingerprintSecret.length < 32 || INSECURE.has(fingerprintSecret)) {
     throw new Error('ADMIN_AUTH_SECRET must contain at least 32 random characters');
@@ -80,22 +95,69 @@ export function createAdminAuthEngine(env: Env = process.env): AdminAuthEngine {
   );
 
   const { ttl, idle } = sessionMinutes(env);
-  const throttleStore = new PrismaThrottleStore();
-  return new AdminAuthEngine({
-    store: new PrismaAdminAuthStore(),
-    audit: new PrismaAdminAuditSink(),
-    throttle: new Throttle(throttleStore, () => new Date()),
-    hasher: new PasswordHasher(),
+  const store = new PrismaAdminAuthStore();
+  const audit = new PrismaAdminAuditSink();
+  const throttle = new Throttle(new PrismaThrottleStore(), () => new Date());
+  const hasher = new PasswordHasher();
+  const onAuditError = (error: unknown) =>
+    logger.error('Admin audit write failed', {
+      message: error instanceof Error ? error.message : String(error)
+    });
+  const config = defaultAdminAuthConfig({
+    fingerprintSecret,
+    issuer: env.ADMIN_MFA_ISSUER || 'Nabdew Admin',
+    sessionTtlMs: ttl * 60_000,
+    sessionIdleMs: idle * 60_000
+  });
+
+  const engine = new AdminAuthEngine({
+    store,
+    audit,
+    throttle,
+    hasher,
     secretBox,
-    config: defaultAdminAuthConfig({
-      fingerprintSecret,
-      issuer: env.ADMIN_MFA_ISSUER || 'Nabdew Admin',
-      sessionTtlMs: ttl * 60_000,
-      sessionIdleMs: idle * 60_000
-    }),
-    onAuditError: (error) =>
-      logger.error('Admin audit write failed', {
+    config,
+    onAuditError,
+    onInfrastructureError: (error) =>
+      logger.error('Admin session validation unavailable; request refused', {
         message: error instanceof Error ? error.message : String(error)
       })
   });
+
+  const sessions = new AdminSessionManager({
+    store,
+    audit,
+    throttle,
+    onAuditError,
+    policy: {
+      sessionIdleMs: config.sessionIdleMs,
+      mutationsPerAdmin: { limit: 30, windowMs: 15 * 60_000, blockMs: 15 * 60_000 }
+    }
+  });
+
+  const reauth = new AdminReauthService({
+    store,
+    audit,
+    throttle,
+    hasher,
+    secretBox,
+    onAuditError,
+    policy: {
+      factors: parseReauthFactors(env.ADMIN_REAUTH_FACTORS),
+      challengeTtlMs: minutes(env.ADMIN_REAUTH_CHALLENGE_TTL_MINUTES, 5, 1, 15) * 60_000,
+      grantTtlMs: minutes(env.ADMIN_REAUTH_GRANT_TTL_MINUTES, 5, 1, 15) * 60_000,
+      maxAttempts: 5
+    },
+    limits: {
+      startsPerSession: { limit: 20, windowMs: 15 * 60_000, blockMs: 15 * 60_000 },
+      failuresPerAdmin: { limit: 5, windowMs: 15 * 60_000, blockMs: 15 * 60_000 }
+    }
+  });
+
+  return {
+    engine,
+    sessions,
+    reauth,
+    cleanupIntervalMinutes: minutes(env.ADMIN_AUTH_CLEANUP_INTERVAL_MINUTES, 60, 0, 1440)
+  };
 }

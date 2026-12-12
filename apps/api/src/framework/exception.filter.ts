@@ -28,12 +28,14 @@ export class ApiExceptionFilter implements ExceptionFilter {
     let message = 'Something went wrong';
     let code: string | undefined;
     let retryAfter: number | undefined;
+    let details: Record<string, string | null> | undefined;
 
     if (exception instanceof AdminAuthError) {
       status = exception.status;
       message = exception.message;
       code = exception.code;
       retryAfter = exception.retryAfterSeconds;
+      details = exception.details;
       if (retryAfter) response.setHeader('Retry-After', String(retryAfter));
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -67,6 +69,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
       message,
       ...(code ? { code } : {}),
       ...(retryAfter ? { retryAfter } : {}),
+      ...(details ? { details } : {}),
       path: request.originalUrl
     });
   }

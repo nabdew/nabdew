@@ -1,4 +1,13 @@
-import { IsEmail, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import {
+  IsEmail,
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  MinLength
+} from 'class-validator';
+import { SENSITIVE_ACTION_NAMES, type SensitiveAction } from './core/sensitive-actions';
 
 /**
  * Request bodies for the admin auth endpoints. The global ValidationPipe runs
@@ -30,4 +39,29 @@ export class AdminMfaCodeDto extends AdminChallengeDto {
   @IsString()
   @Matches(TOTP_CODE, { message: 'Enter the 6-digit code from your authenticator app.' })
   code!: string;
+}
+
+/** Start a step-up reauthentication for one sensitive action (and resource). */
+export class AdminReauthStartDto {
+  @IsString()
+  @IsIn(SENSITIVE_ACTION_NAMES, { message: 'Unknown sensitive action.' })
+  action!: SensitiveAction;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{1,128}$/, { message: 'Invalid resource reference.' })
+  resourceId?: string;
+}
+
+/** Answer a reauthentication challenge. Which factors are required is server policy. */
+export class AdminReauthVerifyDto extends AdminChallengeDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  password?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(TOTP_CODE, { message: 'Enter the 6-digit code from your authenticator app.' })
+  code?: string;
 }

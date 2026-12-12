@@ -188,8 +188,9 @@ model AdminAccount {
   createdAt              DateTime    @default(now())
   updatedAt              DateTime    @updatedAt
 
-  challenges AdminAuthChallenge[]
-  sessions   AdminSession[]
+  challenges       AdminAuthChallenge[]
+  sessions         AdminSession[]
+  reauthChallenges AdminReauthChallenge[]
 
   @@index([status])
   @@map("admin_accounts")
@@ -233,11 +234,42 @@ model AdminSession {
   ipAddress     String?   @db.VarChar(64)
   userAgent     String?   @db.VarChar(512)
 
-  admin AdminAccount @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  admin            AdminAccount           @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  reauthChallenges AdminReauthChallenge[]
 
   @@index([adminId, revokedAt])
   @@index([expiresAt])
   @@map("admin_sessions")
+}
+
+/// Step-up authentication for one sensitive action (BE-A-AUTH-02).
+/// pending → verified (single-use grant until grantExpiresAt) → used; or → consumed unused.
+/// Bound to one admin AND one session: it dies with the session that created it.
+model AdminReauthChallenge {
+  id             String    @id @db.Uuid
+  adminId        String    @db.Uuid
+  sessionId      String    @db.Uuid
+  /// SHA-256 of the challenge token handed to the client.
+  tokenHash      String    @unique @db.Char(64)
+  /// A key of SENSITIVE_ACTIONS (core/sensitive-actions.ts).
+  action         String    @db.VarChar(64)
+  /// Target of a resource-bound action (e.g. a session or merchant id), lowercase.
+  resourceId     String?   @db.VarChar(128)
+  expiresAt      DateTime
+  failedAttempts Int       @default(0)
+  verifiedAt     DateTime?
+  grantExpiresAt DateTime?
+  usedAt         DateTime?
+  consumedAt     DateTime?
+  createdAt      DateTime  @default(now())
+
+  admin   AdminAccount @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  session AdminSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, action])
+  @@index([adminId])
+  @@index([expiresAt])
+  @@map("admin_reauth_challenges")
 }
 
 /// Append-only authentication audit trail. No foreign keys, so history outlives accounts.
